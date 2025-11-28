@@ -1,0 +1,958 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>VR Memory Fragments</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #000;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            color: white;
+        }
+
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 100;
+            pointer-events: none;
+            /* Let clicks pass through to canvas */
+        }
+
+        .control-panel {
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            pointer-events: auto;
+            backdrop-filter: blur(10px);
+            max-width: 300px;
+        }
+
+        h1 {
+            margin: 0 0 10px 0;
+            font-size: 1.2rem;
+            font-weight: 300;
+            letter-spacing: 1px;
+        }
+
+        p {
+            font-size: 0.8rem;
+            color: #aaa;
+            margin-bottom: 15px;
+        }
+
+        input[type="file"] {
+            display: none;
+        }
+
+        .btn {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.3);
+            color: white;
+            padding: 8px 16px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            transition: all 0.3s ease;
+        }
+
+        .btn:hover {
+            background: rgba(255, 255, 255, 0.2);
+            border-color: white;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 1.5rem;
+            color: rgba(255, 255, 255, 0.5);
+            pointer-events: none;
+            transition: opacity 0.5s;
+        }
+    </style>
+    <!-- Import Map for Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+
+<body>
+    <div id="ui-container">
+        <div class="control-panel">
+            <h1>Memory Fragments</h1>
+            <p>Upload an image to generate a memory fragment. VR & Mobile supported.</p>
+            <button class="btn" onclick="document.getElementById('file-input').click()">Upload Image</button>
+            <input type="file" id="file-input" accept="image/*">
+        </div>
+    </div>
+    <div id="loading">Loading Memories...</div>
+
+    <!-- Shaders -->
+    <script type="x-shader/x-vertex" id="vertexShader">
+        uniform float uTime;
+        uniform float uSize;
+        uniform vec3 uCameraPos;
+        uniform vec3 uCenter; // Center of this memory zone
+        uniform float uZoneType; // 0: Center (Distorted), 1: Background (360 Cloud)
+
+        attribute float aRandom;
+        attribute float aSize;
+        attribute vec3 aColor;
+
+        varying vec3 vColor;
+        varying float vAlpha;
+
+        // Simplex Noise (simplified)
+        vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+        vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+        vec4 permute(vec4 x) { return mod289(((x*34.0)+1.0)*x); }
+        vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+        float snoise(vec3 v) {
+            const vec2  C = vec2(1.0/6.0, 1.0/3.0) ;
+            const vec4  D = vec4(0.0, 0.5, 1.0, 2.0);
+            vec3 i  = floor(v + dot(v, C.yyy) );
+            vec3 x0 = v - i + dot(i, C.xxx) ;
+            vec3 g = step(x0.yzx, x0.xyz);
+            vec3 l = 1.0 - g;
+            vec3 i1 = min( g.xyz, l.zxy );
+            vec3 i2 = max( g.xyz, l.zxy );
+            vec3 x1 = x0 - i1 + C.xxx;
+            vec3 x2 = x0 - i2 + C.yyy;
+            vec3 x3 = x0 - D.yyy;
+            i = mod289(i);
+            vec4 p = permute( permute( permute(
+                        i.z + vec4(0.0, i1.z, i2.z, 1.0 ))
+                    + i.y + vec4(0.0, i1.y, i2.y, 1.0 ))
+                    + i.x + vec4(0.0, i1.x, i2.x, 1.0 ));
+            float n_ = 0.142857142857;
+            vec3  ns = n_ * D.wyz - D.xzx;
+            vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+            vec4 x_ = floor(j * ns.z);
+            vec4 y_ = floor(j - 7.0 * x_ );
+            vec4 x = x_ *ns.x + ns.yyyy;
+            vec4 y = y_ *ns.x + ns.yyyy;
+            vec4 h = 1.0 - abs(x) - abs(y);
+            vec4 b0 = vec4( x.xy, y.xy );
+            vec4 b1 = vec4( x.zw, y.zw );
+            vec4 s0 = floor(b0)*2.0 + 1.0;
+            vec4 s1 = floor(b1)*2.0 + 1.0;
+            vec4 sh = -step(h, vec4(0.0));
+            vec4 a0 = b0.xzyw + s0.xzyw*sh.xxyy ;
+            vec4 a1 = b1.xzyw + s1.xzyw*sh.zzww ;
+            vec3 p0 = vec3(a0.xy,h.x);
+            vec3 p1 = vec3(a0.zw,h.y);
+            vec3 p2 = vec3(a1.xy,h.z);
+            vec3 p3 = vec3(a1.zw,h.w);
+            vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2, p2), dot(p3,p3)));
+            p0 *= norm.x;
+            p1 *= norm.y;
+            p2 *= norm.z;
+            p3 *= norm.w;
+            vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);
+            m = m * m;
+            return 42.0 * dot( m*m, vec4( dot(p0,x0), dot(p1,x1),
+                                        dot(p2,x2), dot(p3,x3) ) );
+        }
+
+        void main() {
+            vec3 pos = position;
+            
+            // Distance-based Scattering Logic
+            float dist = distance(uCameraPos, uCenter);
+            
+            // Scatter factor: 0.0 = formed, 1.0 = scattered
+            // 1. Far away (> 15): Scattered
+            // 2. Approaching (15 -> 8): Converging
+            // 3. Close (8 -> 3): Formed
+            // 4. Passing through (< 3): Scattering again
+            
+            float scatter = smoothstep(8.0, 20.0, dist) + (1.0 - smoothstep(0.0, 4.0, dist));
+            scatter = clamp(scatter, 0.0, 1.0);
+            
+            // Apply scattering displacement
+            // Use noise to scatter in random directions
+            vec3 scatterDir = vec3(
+                snoise(vec3(pos.x * 0.1, pos.y * 0.1, aRandom)),
+                snoise(vec3(pos.y * 0.1, pos.z * 0.1, aRandom + 1.0)),
+                snoise(vec3(pos.z * 0.1, pos.x * 0.1, aRandom + 2.0))
+            );
+            
+            // Max scatter distance
+            float maxScatter = 10.0;
+            pos += scatterDir * scatter * maxScatter;
+
+            // Existing Noise animation (subtle movement when formed)
+            float noiseFreq = 0.3; 
+            float noiseAmp = 0.1; 
+            float noiseVal = snoise(vec3(pos.x * noiseFreq, pos.y * noiseFreq, uTime * 0.2 + aRandom));
+            
+            if (uZoneType < 0.5) { // Center: Distorted Plane
+                // Much clearer center, less distortion
+                pos.z += noiseVal * 0.2; 
+                pos.x += sin(pos.y * 2.0 + uTime) * 0.02; 
+            } else { // Background: 360 Cloud
+                // Free floating motion
+                vec3 dir = vec3(
+                    snoise(vec3(pos.x, uTime * 0.1, pos.z)),
+                    snoise(vec3(pos.y, pos.z, uTime * 0.1)),
+                    snoise(vec3(pos.z, uTime * 0.1, pos.x))
+                );
+                pos += dir * 0.5; // Float around
+            }
+
+            vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+            gl_Position = projectionMatrix * mvPosition;
+
+            // Size attenuation
+            gl_PointSize = uSize * aSize * (300.0 / -mvPosition.z);
+            
+            // Color processing
+            vec3 finalColor = aColor * 1.8; // Significant brightness boost
+            
+            if (uZoneType < 0.5) {
+                // Center: Vibrant original colors
+            } else {
+                // Background: Fade out slightly, maybe whitish tint
+                finalColor = mix(finalColor, vec3(0.9, 0.95, 1.0), 0.2); 
+            }
+
+            vColor = finalColor;
+            vAlpha = 0.9 + 0.1 * sin(uTime + aRandom * 10.0); // Higher opacity
+            
+            // Fade based on scatter (make them fade out when fully scattered to avoid mess)
+            // vAlpha *= (1.0 - scatter * 0.5); 
+            
+            // Fade background particles based on distance if needed
+            if (uZoneType > 0.5) {
+                vAlpha *= 0.8; // Brighter background than before
+            } else {
+                // Center Zone: Fade edges to blend with background
+                
+                float localY = pos.y - 1.6 - uCenter.y; // Adjust for center offset
+                float localX = pos.x - uCenter.x;
+                
+                // Max extent is 2.25 (4.5 / 2)
+                float maxExtent = 2.25;
+                
+                float distX = abs(localX) / maxExtent;
+                float distY = abs(localY) / maxExtent;
+                
+                // Fade start at 60%
+                float fadeStart = 0.6;
+                float fade = 1.0 - smoothstep(fadeStart, 1.0, max(distX, distY));
+                vAlpha *= fade;
+            }
+        }
+    </script>
+
+    <script type="x-shader/x-fragment" id="fragmentShader">
+        varying vec3 vColor;
+        varying float vAlpha;
+
+        void main() {
+            vec2 center = gl_PointCoord - 0.5;
+            float dist = length(center);
+            float alpha = 1.0 - smoothstep(0.3, 0.5, dist);
+            
+            if (alpha < 0.01) discard;
+
+            gl_FragColor = vec4(vColor, alpha * vAlpha);
+        }
+    </script>
+
+    <!-- Main Application Script -->
+    <script>
+        window.onerror = function (msg, url, line, col, error) {
+            console.error("Global Error:", msg, error);
+        };
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+        // OrbitControls only imported for Mobile fallback if needed, or we can remove it if we write custom for desktop
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+        let camera, scene, renderer, controls;
+        let particles = [];
+        const clock = new THREE.Clock();
+        let isMobile = false;
+
+        // Movement state
+        const moveState = { forward: false, backward: false };
+        const moveSpeed = 5.0;
+
+        // Desktop Look state
+        const lookState = {
+            isDragging: false,
+            prevX: 0,
+            prevY: 0,
+            yaw: 0,
+            pitch: 0
+        };
+
+        // Zoom state
+        let targetFov = 70;
+
+        // Config
+        const CONFIG = {
+            particleCount: 300000,
+            particleSize: 0.051,
+            imageSize: 500,
+            memorySpacing: 20.0,
+        };
+
+        let nextMemoryZ = 0;
+
+        try {
+            init();
+            animate();
+        } catch (e) {
+            console.error("Initialization failed:", e);
+            alert("App failed to start: " + e.message);
+        }
+
+        function init() {
+            // Check if mobile
+            isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+
+            // Scene Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x000000); // Pure black
+            scene.fog = new THREE.FogExp2(0x000000, 0.02);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 1000);
+            camera.position.set(0, 1.6, 10);
+            // Initialize rotation
+            camera.rotation.order = 'YXZ'; // Important for FPS look
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            // VR Button
+            document.body.appendChild(VRButton.createButton(renderer));
+
+            // Controls
+            if (isMobile) {
+                // 1. Motion Controls Button
+                const btn = document.createElement('button');
+                btn.textContent = "Enable Motion Controls";
+                btn.className = "btn";
+                btn.style.marginTop = "10px";
+                btn.onclick = () => {
+                    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+                        DeviceOrientationEvent.requestPermission()
+                            .then(response => {
+                                if (response === 'granted') {
+                                    enableMobileControls();
+                                    btn.style.display = 'none';
+                                }
+                            })
+                            .catch(console.error);
+                    } else {
+                        enableMobileControls();
+                        btn.style.display = 'none';
+                    }
+                };
+                document.querySelector('.control-panel').appendChild(btn);
+
+                // 2. Walk Button (Hold to move)
+                const walkBtn = document.createElement('button');
+                walkBtn.textContent = "Walk Forward";
+                walkBtn.className = "btn";
+                walkBtn.style.marginTop = "10px";
+                walkBtn.style.marginLeft = "10px";
+
+                // Handle both touch and mouse for testing
+                const startWalk = (e) => { e.preventDefault(); moveState.forward = true; };
+                const stopWalk = (e) => { e.preventDefault(); moveState.forward = false; };
+
+                walkBtn.addEventListener('touchstart', startWalk);
+                walkBtn.addEventListener('touchend', stopWalk);
+                walkBtn.addEventListener('mousedown', startWalk);
+                walkBtn.addEventListener('mouseup', stopWalk);
+
+                document.querySelector('.control-panel').appendChild(walkBtn);
+
+                // 3. Touch Look Controls (Fallback before Motion)
+                // No OrbitControls. Use touch drag to rotate camera (yaw/pitch).
+
+                let touchStartX = 0;
+                let touchStartY = 0;
+
+                renderer.domElement.addEventListener('touchstart', (e) => {
+                    if (e.touches.length === 1) {
+                        touchStartX = e.touches[0].clientX;
+                        touchStartY = e.touches[0].clientY;
+                        lookState.isDragging = true;
+                    }
+                });
+
+                renderer.domElement.addEventListener('touchmove', (e) => {
+                    if (lookState.isDragging && e.touches.length === 1 && !controls) { // Only if no DeviceControls
+                        const x = e.touches[0].clientX;
+                        const y = e.touches[0].clientY;
+
+                        const deltaX = x - touchStartX;
+                        const deltaY = y - touchStartY;
+
+                        touchStartX = x;
+                        touchStartY = y;
+
+                        const sensitivity = 0.005;
+                        lookState.yaw -= deltaX * sensitivity;
+                        lookState.pitch -= deltaY * sensitivity;
+                        lookState.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, lookState.pitch));
+
+                        camera.rotation.y = lookState.yaw;
+                        camera.rotation.x = lookState.pitch;
+                    }
+                });
+
+                renderer.domElement.addEventListener('touchend', () => {
+                    lookState.isDragging = false;
+                });
+
+            } else {
+                // Desktop: Custom Drag Look Controls
+                // No OrbitControls
+
+                // Mouse Events for Look
+                renderer.domElement.addEventListener('mousedown', (e) => {
+                    lookState.isDragging = true;
+                    lookState.prevX = e.clientX;
+                    lookState.prevY = e.clientY;
+                });
+
+                window.addEventListener('mousemove', (e) => {
+                    if (!lookState.isDragging) return;
+
+                    const deltaX = e.clientX - lookState.prevX;
+                    const deltaY = e.clientY - lookState.prevY;
+
+                    lookState.prevX = e.clientX;
+                    lookState.prevY = e.clientY;
+
+                    const sensitivity = 0.002;
+
+                    lookState.yaw -= deltaX * sensitivity;
+                    lookState.pitch -= deltaY * sensitivity;
+
+                    // Clamp pitch to avoid flipping
+                    lookState.pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, lookState.pitch));
+
+                    camera.rotation.y = lookState.yaw;
+                    camera.rotation.x = lookState.pitch;
+                });
+
+                window.addEventListener('mouseup', () => {
+                    lookState.isDragging = false;
+                });
+            }
+
+            // Add Clear Button
+            const clearBtn = document.createElement('button');
+            clearBtn.textContent = "Clear All";
+            clearBtn.className = "btn";
+            clearBtn.style.marginLeft = "10px";
+            clearBtn.onclick = clearMemories;
+            document.querySelector('.control-panel').appendChild(clearBtn);
+
+            // Add Zoom Buttons
+            const zoomInBtn = document.createElement('button');
+            zoomInBtn.textContent = "+";
+            zoomInBtn.className = "btn";
+            zoomInBtn.style.marginLeft = "10px";
+            zoomInBtn.style.width = "40px"; // Square-ish
+            zoomInBtn.onclick = () => {
+                targetFov = Math.max(10, targetFov - 10);
+            };
+            document.querySelector('.control-panel').appendChild(zoomInBtn);
+
+            const zoomOutBtn = document.createElement('button');
+            zoomOutBtn.textContent = "-";
+            zoomOutBtn.className = "btn";
+            zoomOutBtn.style.marginLeft = "5px";
+            zoomOutBtn.style.width = "40px";
+            zoomOutBtn.onclick = () => {
+                targetFov = Math.min(120, targetFov + 10);
+            };
+            document.querySelector('.control-panel').appendChild(zoomOutBtn);
+
+            // Add Life Journey Button
+            const journeyBtn = document.createElement('button');
+            journeyBtn.textContent = "Start Life Journey";
+            journeyBtn.className = "btn";
+            journeyBtn.style.marginLeft = "10px";
+            journeyBtn.style.background = "linear-gradient(45deg, #ff00cc, #3333ff)";
+            journeyBtn.onclick = startLifeJourney;
+            document.querySelector('.control-panel').appendChild(journeyBtn);
+
+            // Load Initial Memories
+            loadDefaultMemories();
+
+            // Event Listeners
+            window.addEventListener('resize', onWindowResize);
+            window.addEventListener('keydown', (e) => {
+                if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') moveState.forward = true;
+                if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') moveState.backward = true;
+            });
+            window.addEventListener('keyup', (e) => {
+                if (e.key === 'w' || e.key === 'W' || e.key === 'ArrowUp') moveState.forward = false;
+                if (e.key === 's' || e.key === 'S' || e.key === 'ArrowDown') moveState.backward = false;
+            });
+
+            // Scroll to move (World Z Axis)
+            window.addEventListener('wheel', (e) => {
+                const scrollSpeed = 0.05;
+                const delta = e.deltaY * scrollSpeed;
+                // Move along World Z, regardless of rotation
+                camera.position.z += delta;
+            });
+
+            const fileInput = document.getElementById('file-input');
+            if (fileInput) {
+                fileInput.addEventListener('change', handleImageUpload);
+            } else {
+                console.error("File input element not found!");
+            }
+        }
+
+        // Life Journey Logic
+        function startLifeJourney() {
+            // Create Overlay if not exists
+            let overlay = document.getElementById('journey-overlay');
+            if (!overlay) {
+                overlay = document.createElement('div');
+                overlay.id = 'journey-overlay';
+                overlay.style.position = 'fixed';
+                overlay.style.top = '0';
+                overlay.style.left = '0';
+                overlay.style.width = '100%';
+                overlay.style.height = '100%';
+                overlay.style.background = 'rgba(0,0,0,0.9)';
+                overlay.style.display = 'flex';
+                overlay.style.flexDirection = 'column';
+                overlay.style.alignItems = 'center';
+                overlay.style.justifyContent = 'center';
+                overlay.style.zIndex = '2000';
+                overlay.style.color = 'white';
+                overlay.innerHTML = `
+                    <h2 style="margin-bottom: 20px;">Take a Photo to Start</h2>
+                    <video id="webcam-video" autoplay playsinline style="width: 320px; height: 240px; border: 2px solid white; margin-bottom: 20px;"></video>
+                    <button id="capture-btn" class="btn" style="font-size: 18px; padding: 10px 20px;">Capture & Generate</button>
+                    <div id="journey-loading" style="display:none; margin-top: 20px; text-align: center;">
+                        <div style="font-size: 24px; margin-bottom: 10px;">✨ Generating Memories with Gemini...</div>
+                        <div style="font-size: 14px; color: #aaa;">Creating: Birth, Childhood, School, Marriage...</div>
+                    </div>
+                `;
+                document.body.appendChild(overlay);
+
+                document.getElementById('capture-btn').onclick = captureAndGenerate;
+            }
+
+            overlay.style.display = 'flex';
+            document.getElementById('journey-loading').style.display = 'none';
+            document.getElementById('capture-btn').style.display = 'block';
+
+            // Start Webcam
+            navigator.mediaDevices.getUserMedia({ video: true })
+                .then(stream => {
+                    const video = document.getElementById('webcam-video');
+                    video.srcObject = stream;
+                })
+                .catch(err => {
+                    console.error("Webcam error:", err);
+                    alert("Could not access webcam. Please allow camera access.");
+                });
+        }
+
+        function captureAndGenerate() {
+            const video = document.getElementById('webcam-video');
+            const canvas = document.createElement('canvas');
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            canvas.getContext('2d').drawImage(video, 0, 0);
+
+            // Stop stream
+            const stream = video.srcObject;
+            const tracks = stream.getTracks();
+            tracks.forEach(track => track.stop());
+
+            // Show Loading
+            document.getElementById('capture-btn').style.display = 'none';
+            document.getElementById('journey-loading').style.display = 'block';
+
+            // Simulate Generation Delay
+            setTimeout(() => {
+                document.getElementById('journey-overlay').style.display = 'none';
+                populateLifeJourney(canvas);
+            }, 3000);
+        }
+
+        function populateLifeJourney(userPhotoCanvas) {
+            clearMemories();
+
+            // 1. Birth (Abstract Pastel)
+            addMemory(createThematicTexture('BIRTH'));
+
+            // 2. Childhood (Bright/Playful)
+            addMemory(createThematicTexture('CHILDHOOD'));
+
+            // 3. School (Cool/Structured)
+            addMemory(createThematicTexture('SCHOOL'));
+
+            // 4. Marriage (Warm/Romantic)
+            addMemory(createThematicTexture('MARRIAGE'));
+
+            // 5. Current (User Photo)
+            const userTex = new THREE.CanvasTexture(userPhotoCanvas);
+            addMemory(userTex);
+
+            // Reset Camera to start
+            camera.position.set(0, 1.6, 10);
+        }
+
+        function createThematicTexture(theme) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+
+            // Abstract Background based on Theme
+            let grad;
+            switch (theme) {
+                case 'BIRTH':
+                    // Soft Pastels
+                    grad = ctx.createRadialGradient(256, 256, 0, 256, 256, 300);
+                    grad.addColorStop(0, '#ffdde1'); // Light Pink
+                    grad.addColorStop(1, '#ee9ca7'); // Soft Red/Pink
+                    break;
+                case 'CHILDHOOD':
+                    // Bright Energetic
+                    grad = ctx.createLinearGradient(0, 0, 512, 512);
+                    grad.addColorStop(0, '#fceabb'); // Soft Yellow
+                    grad.addColorStop(1, '#f8b500'); // Orange
+                    break;
+                case 'SCHOOL':
+                    // Cool Structured
+                    grad = ctx.createLinearGradient(0, 0, 0, 512);
+                    grad.addColorStop(0, '#E0EAFC'); // Light Blue
+                    grad.addColorStop(1, '#CFDEF3'); // Blue
+                    break;
+                case 'MARRIAGE':
+                    // Romantic Warm
+                    grad = ctx.createRadialGradient(256, 256, 0, 256, 256, 400);
+                    grad.addColorStop(0, '#ff9966'); // Orange/Red
+                    grad.addColorStop(1, '#ff5e62'); // Red
+                    break;
+                default:
+                    grad = ctx.createLinearGradient(0, 0, 512, 512);
+                    grad.addColorStop(0, '#000000');
+                    grad.addColorStop(1, '#434343');
+            }
+
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 512, 512);
+
+            // Add some noise/texture
+            for (let i = 0; i < 5000; i++) {
+                ctx.fillStyle = `rgba(255,255,255,${Math.random() * 0.2})`;
+                ctx.beginPath();
+                ctx.arc(Math.random() * 512, Math.random() * 512, Math.random() * 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Text Label (Subtle)
+            ctx.fillStyle = 'rgba(255,255,255,0.8)';
+            ctx.font = 'bold 60px Arial';
+            ctx.textAlign = 'center';
+            ctx.shadowColor = 'rgba(0,0,0,0.5)';
+            ctx.shadowBlur = 10;
+            ctx.fillText(theme, 256, 256);
+
+            const tex = new THREE.CanvasTexture(canvas);
+            return tex;
+        }
+
+        function clearMemories() {
+            particles.forEach(p => scene.remove(p));
+            particles = [];
+            nextMemoryZ = 0;
+            camera.position.set(0, 1.6, 10);
+            // Reset rotation
+            lookState.yaw = 0;
+            lookState.pitch = 0;
+            camera.rotation.set(0, 0, 0);
+            // Reset Zoom
+            targetFov = 70;
+        }
+
+        async function enableMobileControls() {
+            try {
+                const { DeviceOrientationControls } = await import('three/addons/controls/DeviceOrientationControls.js');
+                if (controls) controls.dispose();
+                controls = new DeviceOrientationControls(camera);
+            } catch (err) {
+                console.error("Failed to load DeviceOrientationControls", err);
+                alert("Motion controls not supported or failed to load.");
+            }
+        }
+
+        function loadDefaultMemories() {
+            const loader = new THREE.TextureLoader();
+            loader.load('reference.png', (texture) => {
+                // Use original texture for both
+                addMemory(texture);
+                document.getElementById('loading').style.opacity = 0;
+            }, undefined, (err) => {
+                console.warn("Reference image not found");
+                const generated = createPlaceholderTexture();
+                addMemory(generated);
+                document.getElementById('loading').style.opacity = 0;
+            });
+        }
+
+        function createPlaceholderTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+
+            // Black background
+            ctx.fillStyle = 'black';
+            ctx.fillRect(0, 0, 512, 512);
+
+            ctx.fillStyle = 'white';
+            ctx.font = '100px Arial';
+            ctx.fillText('MEMORY', 50, 250);
+
+            const tex = new THREE.CanvasTexture(canvas);
+            return tex;
+        }
+
+        function handleImageUpload(event) {
+            const files = event.target.files;
+            if (!files || files.length === 0) return;
+
+            // Process all selected files
+            Array.from(files).forEach(file => {
+                const reader = new FileReader();
+                reader.onload = function (e) {
+                    const img = new Image();
+                    img.onload = function () {
+                        const texture = new THREE.Texture(img);
+                        texture.needsUpdate = true;
+                        addMemory(texture);
+                    };
+                    img.src = e.target.result;
+                };
+                reader.readAsDataURL(file);
+            });
+
+            // Allow re-uploading same file
+            event.target.value = '';
+        }
+
+        function addMemory(texture) {
+            const offset = new THREE.Vector3(0, 0, nextMemoryZ);
+            createSceneObjects(texture, texture, offset);
+            nextMemoryZ -= CONFIG.memorySpacing; // Move next memory further back
+        }
+
+        function createSceneObjects(textureCenter, textureBg, offset) {
+            // 1. Center Object (Original texture)
+            createMemoryZone(textureCenter, 0, offset);
+
+            // 2. Background Object (Original texture)
+            createMemoryZone(textureBg, 1, offset);
+        }
+
+        function createMemoryZone(texture, zoneType, offset) {
+            const img = texture.image;
+            const canvas = document.createElement('canvas');
+            const size = CONFIG.imageSize;
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, size, size);
+            const data = ctx.getImageData(0, 0, size, size).data;
+
+            const totalPixels = size * size;
+            // Reduce count for background to 1/10th
+            const count = zoneType === 1 ? Math.floor(totalPixels / 10) : totalPixels;
+
+            const positions = new Float32Array(count * 3);
+            const colors = new Float32Array(count * 3);
+            const sizes = new Float32Array(count);
+            const randoms = new Float32Array(count);
+
+            const geometry = new THREE.BufferGeometry();
+
+            for (let i = 0; i < count; i++) {
+                // For center (zone 0), use sequential pixels to map grid.
+                // For background (zone 1), sample randomly to get full color range.
+                let pixelIndex = i;
+                if (zoneType === 1) {
+                    pixelIndex = Math.floor(Math.random() * totalPixels);
+                }
+
+                const i4 = pixelIndex * 4;
+                const r = data[i4] / 255;
+                const g = data[i4 + 1] / 255;
+                const b = data[i4 + 2] / 255;
+                const brightness = (r + g + b) / 3;
+
+                // Grid position (Only used for Center)
+                const col = pixelIndex % size;
+                const row = Math.floor(pixelIndex / size);
+
+                // Normalized UV
+                const u = col / size;
+                const v = row / size;
+
+                let x, y, z;
+
+                if (zoneType === 0) {
+                    // Center Plane
+                    x = (u - 0.5) * 4.5;
+                    y = -(v - 0.5) * 4.5;
+                    z = 0;
+                    z += Math.sin(u * Math.PI) * 0.5;
+
+                    positions[i * 3] = x + offset.x;
+                    positions[i * 3 + 1] = y + 1.6 + offset.y;
+                    positions[i * 3 + 2] = z - 2.0 + offset.z; // Center image is slightly in front of the sphere center
+
+                    sizes[i] = Math.pow(brightness, 2.0);
+                } else {
+                    // Background: 360 Volume
+                    const cx = 0;
+                    const cy = 1.6;
+                    const cz = 0; // Relative to offset
+
+                    let valid = false;
+                    let px, py, pz;
+                    let attempts = 0;
+
+                    while (!valid && attempts < 5) {
+                        // Random spherical coord
+                        const r = 2.0 + Math.random() * 10.0; // Radius 2 to 12
+                        const theta = Math.random() * Math.PI * 2;
+                        const phi = Math.acos(2 * Math.random() - 1);
+
+                        px = cx + r * Math.sin(phi) * Math.cos(theta);
+                        py = cy + r * Math.sin(phi) * Math.sin(theta);
+                        pz = cz + r * Math.cos(phi);
+
+                        // Exclusion Zone: Cylinder towards center image
+                        const dx = px - 0;
+                        const dy = py - 1.6;
+                        const distFromAxis = Math.sqrt(dx * dx + dy * dy);
+
+                        if (distFromAxis < 3.0 && pz < 4.5 && pz > -5.0) {
+                            valid = false; // Inside tunnel, retry
+                        } else {
+                            valid = true;
+                        }
+                        attempts++;
+                    }
+
+                    positions[i * 3] = px + offset.x;
+                    positions[i * 3 + 1] = py + offset.y;
+                    positions[i * 3 + 2] = pz + offset.z;
+
+                    // Varied sizes for background
+                    sizes[i] = Math.random() * 1.5 + 0.5; // Random size multiplier
+                }
+
+                colors[i * 3] = r;
+                colors[i * 3 + 1] = g;
+                colors[i * 3 + 2] = b;
+
+                randoms[i] = Math.random();
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+            geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+            geometry.setAttribute('aRandom', new THREE.BufferAttribute(randoms, 1));
+
+            const material = new THREE.ShaderMaterial({
+                uniforms: {
+                    uTime: { value: 0 },
+                    uSize: { value: CONFIG.particleSize * (window.innerHeight / 1000) * 1.5 },
+                    uTexture: { value: texture },
+                    uZoneType: { value: zoneType },
+                    uCameraPos: { value: new THREE.Vector3() },
+                    uCenter: { value: offset }
+                },
+                vertexShader: document.getElementById('vertexShader').textContent,
+                fragmentShader: document.getElementById('fragmentShader').textContent,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            const points = new THREE.Points(geometry, material);
+            points.userData = { zoneType: zoneType };
+
+            scene.add(points);
+            particles.push(points);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            renderer.setAnimationLoop(render);
+        }
+
+        function render() {
+            const time = clock.getElapsedTime();
+            const delta = clock.getDelta();
+
+            particles.forEach(p => {
+                p.material.uniforms.uTime.value = time;
+                p.material.uniforms.uCameraPos.value.copy(camera.position);
+            });
+
+            // Movement (World Z Axis)
+            if (moveState.forward) {
+                camera.position.z -= moveSpeed * delta;
+            }
+            if (moveState.backward) {
+                camera.position.z += moveSpeed * delta;
+            }
+
+            // Smooth Zoom
+            if (Math.abs(camera.fov - targetFov) > 0.1) {
+                camera.fov += (targetFov - camera.fov) * 0.1;
+                camera.updateProjectionMatrix();
+            }
+
+            if (controls) controls.update();
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+```
